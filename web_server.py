@@ -8,24 +8,34 @@ import getpass
 import hashlib
 import hmac
 import json
+import logging
 import mimetypes
 import os
-from pathlib import Path
-import logging
 import secrets
 import sqlite3
+import sys
 import time
-from dataclasses import dataclass
 from contextlib import contextmanager
+from dataclasses import dataclass
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import unquote, urlparse
 
-from vent_trauma_tool.deployment import ArtifactError, load_artifacts, probability as model_probability
-
 ROOT = Path(__file__).resolve().parent
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+from vent_trauma_tool.deployment import (
+    ArtifactError,
+    finite_number,
+    load_artifacts,
+    unique_object,
+)
+from vent_trauma_tool.inference import probability as model_probability
+from vent_trauma_tool.schema import ALLOWED_FEATURES, InputError, feature_frame, fields
+
 WEB_ROOT = ROOT / "web"
 DB_PATH = Path(os.environ.get("AUTH_DB_PATH", str(ROOT / "instance" / "auth.sqlite3")))
 MODEL_PATH = ROOT / "artifacts" / "trauma_vent_model.pkl"
@@ -115,46 +125,6 @@ def read_auth_config(host: str, port: int, insecure_local_http: bool = False) ->
         ):
             raise AuthConfigurationError("Demo mode cannot use artifact settings or local model artifacts. Use a separate clean instance.")
     return AuthConfig(mode, secure, origin)
-
-FEATURE_DEFAULTS: dict[str, Any] = {
-    "age": 55.0,
-    "gender": "M",
-    "race": "UNKNOWN",
-    "admission_type": "EW EMER.",
-    "icu_los_days": 4.0,
-    "invasive_vent_duration_hours": 72.0,
-    "head_neck_ais": 0.0,
-    "spine_ais": 0.0,
-    "chest_ais": 2.0,
-    "abdomen_pelvis_ais": 0.0,
-    "extremity_ais": 0.0,
-    "external_burn_ais": 0.0,
-    "max_ais": 2.0,
-    "severe_ais_region_count": 0,
-    "iss_proxy": 4.0,
-    "tbi_flag": 0,
-    "spine_flag": 0,
-    "thoracic_trauma_flag": 1,
-    "abdominal_pelvic_trauma_flag": 0,
-    "extremity_trauma_flag": 0,
-    "burn_flag": 0,
-    "injury_body_region_count": 1,
-    "polytrauma_proxy": 0,
-    "gcs_min_24h": 11.0,
-    "sofa_before_liberation": 6.0,
-    "oasis": 32.0,
-    "charlson_comorbidity_index": 2.0,
-    "pao2fio2_last_6h": 230.0,
-    "fio2_last_6h": 40.0,
-    "peep_last_6h": 5.0,
-    "rsbi_proxy_last_6h": 75.0,
-    "vasopressor_any_24h": 0,
-    "suspected_infection_flag": 0,
-    "sedative_proxy_any_24h": 0,
-    "sbt_mode_proxy": 1,
-    "low_support_proxy": 1,
-}
-
 
 class ModelUnavailableError(RuntimeError):
     """Raised when the calculator is configured to require a trained model."""
@@ -370,10 +340,10 @@ def initialize_model() -> bool:
         return False
     try:
         _MODEL, _METRICS, _SHAP = load_artifacts(
-            normalize_features({}), Path(os.environ.get("ARTIFACT_DIR", str(ROOT / "artifacts")))
+            Path(os.environ.get("ARTIFACT_DIR", str(ROOT / "artifacts")))
         )
     except ArtifactError as exc:
-        logging.error("MODEL_UNAVAILABLE: %s Predictions are disabled unless explicitly running a heuristic demo.", exc)
+        logging.error("MODEL_UNAVAILABLE: %s Predictions are disabled for this release.", exc)
         return False
     logging.warning("MODEL_READY: artifact integrity/compatibility checks passed; this is not clinical validation.")
     return True
@@ -399,7 +369,11 @@ def model_card_payload() -> dict[str, Any]:
             "deployed_trained_model": True,
             "model_type": model_type,
             "prediction_target": bundle.get("target", "liberation_success_48h"),
-            "feature_count": len(bundle.get("feature_columns", [])),
+            "feature_count": len(bundle["feature_columns"]),
+            "predictors": fields(bundle["feature_columns"]),
+            "feature_schema_version": bundle["feature_schema_version"],
+            "endpoint_version": bundle["endpoint_version"],
+            "schema_sha256": bundle["schema_sha256"],
             "metrics": metrics,
             "shap": shap_summary or {
                 "status": "not_available",
@@ -413,7 +387,7 @@ def model_card_payload() -> dict[str, Any]:
             "model_required": True,
             "model_type": "Trained MIMIC-IV model artifact required",
             "prediction_target": "48-hour ventilator liberation success",
-            "feature_count": len(FEATURE_DEFAULTS),
+            "feature_count": len(ALLOWED_FEATURES),
             "metrics": None,
             "training_artifacts": [
                 "artifacts/trauma_vent_model.pkl",
@@ -422,16 +396,19 @@ def model_card_payload() -> dict[str, Any]:
             ],
             "shap": {
                 "status": "pending_trained_model",
-                "message": "No trained model artifact is deployed. Train on the MIMIC-IV Temporal Respiratory Support cohort, privately deploy the approved model bundle, and add an approved aggregate SHAP summary artifact for formal explanations.",
+                "message": "A reviewed release with matching metrics is required.",
             },
         }
 
     return {
+        "demo_mode": True,
+        "predictors": fields(["peep_last_6h", "fio2_last_6h", "rsbi_proxy_last_6h",
+                              "pao2fio2_last_6h", "low_support_proxy", "sbt_mode_proxy", "gcs_min_24h"]),
         "deployed_trained_model": False,
         "model_required": False,
         "model_type": "Rule-based research heuristic fallback",
         "prediction_target": "48-hour ventilator liberation success",
-        "feature_count": len(FEATURE_DEFAULTS),
+        "feature_count": 0,
         "metrics": None,
         "shap": {
             "status": "not_applicable",
@@ -449,92 +426,25 @@ def model_card_payload() -> dict[str, Any]:
     }
 
 
-def calculate_heuristic(features: dict[str, Any]) -> float:
-    score = 0.45
-    score += 0.16 if as_float(features, "pao2fio2_last_6h") >= 200 else -0.10
-    score += 0.12 if as_float(features, "peep_last_6h") <= 8 else -0.12
-    score += 0.10 if as_float(features, "fio2_last_6h") <= 50 else -0.14
-    score += 0.12 if as_float(features, "rsbi_proxy_last_6h") <= 105 else -0.14
-    score += 0.11 if as_int(features, "low_support_proxy") else -0.08
-    score += 0.09 if as_int(features, "sbt_mode_proxy") else -0.06
-    score += 0.08 if as_float(features, "gcs_min_24h") >= 10 else -0.10
-    score -= 0.05 * as_int(features, "vasopressor_any_24h")
-    score -= 0.05 * as_int(features, "suspected_infection_flag")
-    score -= 0.04 * as_int(features, "sedative_proxy_any_24h")
-    score -= 0.04 if as_float(features, "sofa_before_liberation") >= 8 else 0
-    score -= 0.04 if as_int(features, "polytrauma_proxy") else 0
-    score -= 0.03 if as_float(features, "max_ais") >= 3 else 0
-    score -= 0.04 if as_float(features, "max_ais") >= 4 else 0
-    score -= 0.03 * as_int(features, "severe_ais_region_count")
-    score -= 0.04 if as_float(features, "head_neck_ais") >= 3 and as_float(features, "gcs_min_24h") < 10 else 0
-    return max(0.05, min(0.95, score))
-
-
-def as_float(features: dict[str, Any], key: str) -> float:
-    try:
-        return float(features.get(key, FEATURE_DEFAULTS.get(key, 0.0)))
-    except (TypeError, ValueError):
-        return float(FEATURE_DEFAULTS.get(key, 0.0))
-
-
-def as_int(features: dict[str, Any], key: str) -> int:
-    return int(round(as_float(features, key)))
-
-
-def normalize_features(payload: dict[str, Any]) -> dict[str, Any]:
-    features = dict(FEATURE_DEFAULTS)
-    for key in FEATURE_DEFAULTS:
-        if key in payload:
-            features[key] = payload[key]
-
-    ais_keys = [
-        "head_neck_ais",
-        "spine_ais",
-        "chest_ais",
-        "abdomen_pelvis_ais",
-        "extremity_ais",
-        "external_burn_ais",
-    ]
-    ais_values = [max(0.0, min(6.0, as_float(features, key))) for key in ais_keys]
-    for key, value in zip(ais_keys, ais_values):
-        features[key] = value
-    sorted_ais = sorted(ais_values, reverse=True)
-    features["max_ais"] = sorted_ais[0] if sorted_ais else 0.0
-    features["iss_proxy"] = sum(value * value for value in sorted_ais[:3])
-    features["severe_ais_region_count"] = sum(1 for value in ais_values if value >= 3)
-    features["tbi_flag"] = 1 if features["head_neck_ais"] > 0 else as_int(features, "tbi_flag")
-    features["spine_flag"] = 1 if features["spine_ais"] > 0 else as_int(features, "spine_flag")
-    features["thoracic_trauma_flag"] = 1 if features["chest_ais"] > 0 else as_int(features, "thoracic_trauma_flag")
-    features["abdominal_pelvic_trauma_flag"] = 1 if features["abdomen_pelvis_ais"] > 0 else as_int(features, "abdominal_pelvic_trauma_flag")
-    features["extremity_trauma_flag"] = 1 if features["extremity_ais"] > 0 else as_int(features, "extremity_trauma_flag")
-    features["burn_flag"] = 1 if features["external_burn_ais"] > 0 else as_int(features, "burn_flag")
-
-    injury_keys = [
-        "tbi_flag",
-        "spine_flag",
-        "thoracic_trauma_flag",
-        "abdominal_pelvic_trauma_flag",
-        "extremity_trauma_flag",
-        "burn_flag",
-    ]
-    region_count = sum(as_int(features, key) for key in injury_keys)
-    features["injury_body_region_count"] = region_count
-    features["polytrauma_proxy"] = 1 if region_count >= 2 else 0
-    return features
+def normalize_features(payload, columns=None):
+    """Inspectable raw model row. No UI defaults or injury-score derivation."""
+    return feature_frame(payload, list(ALLOWED_FEATURES if columns is None else columns)).iloc[0].to_dict()
 
 
 def calculate_probability(payload: dict[str, Any]) -> tuple[float, str]:
-    features = normalize_features(payload)
     bundle = load_model_bundle()
     if bundle is not None:
         try:
-            probability = model_probability(bundle, features)
+            probability = model_probability(bundle, payload)
+        except InputError:
+            raise
         except Exception:
             logging.error("MODEL_INFERENCE_FAILED: check model compatibility and input values.")
             raise ModelUnavailableError("The trained model is unable to calculate risk.") from None
         return probability, "Trained MIMIC-IV model bundle"
     if allow_heuristic_fallback():
-        return calculate_heuristic(features), "Research heuristic fallback"
+        from vent_trauma_tool.demo import demo_probability
+        return demo_probability(payload), "Research heuristic fallback"
     raise ModelUnavailableError(
         "A trained MIMIC-IV model artifact is required before risk calculation. "
         "Deploy artifacts/trauma_vent_model.pkl from the dataset training workflow."
@@ -542,7 +452,7 @@ def calculate_probability(payload: dict[str, Any]) -> tuple[float, str]:
 
 
 class CalculatorHandler(BaseHTTPRequestHandler):
-    server_version = "MIMICVentRisk/0.1"
+    server_version = "MIMICVentRisk/0.2"
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -623,7 +533,8 @@ class CalculatorHandler(BaseHTTPRequestHandler):
         if length < 0 or length > MAX_JSON_BYTES or self.headers.get("Transfer-Encoding"):
             raise ValueError("Invalid request body length.")
         raw = self.rfile.read(length)
-        payload = json.loads(raw.decode("utf-8") or "{}")
+        payload = json.loads(raw.decode("utf-8") or "{}", object_pairs_hook=unique_object,
+                             parse_float=finite_number, parse_constant=finite_number)
         if not isinstance(payload, dict):
             raise ValueError("Expected a JSON object.")
         return payload
@@ -743,6 +654,9 @@ class CalculatorHandler(BaseHTTPRequestHandler):
     def handle_calculate(self) -> None:
         try:
             payload = self.read_json()
+            schema = self.headers.get("X-Predictor-Schema")
+            if schema and _MODEL is not None and schema != _MODEL["schema_sha256"]:
+                raise InputError("The model changed. Refresh the form.")
             probability, source = calculate_probability(payload)
             color = "#0c7668" if probability >= 0.75 else "#c47b19" if probability >= 0.45 else "#b23a48"
             self.send_json(
@@ -753,6 +667,8 @@ class CalculatorHandler(BaseHTTPRequestHandler):
                     "color": color,
                 },
             )
+        except InputError as exc:
+            self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except ModelUnavailableError as exc:
             self.send_json(
                 HTTPStatus.SERVICE_UNAVAILABLE,

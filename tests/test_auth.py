@@ -1,12 +1,12 @@
 """Authentication boundaries using temporary accounts and untrained model doubles."""
 import json
 import os
-from pathlib import Path
 import secrets
 import sqlite3
 import sys
 import threading
 from http.client import HTTPConnection
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -400,13 +400,14 @@ def test_remote_release_with_secure_bootstrap_http(auth, http, tmp_path):
     # Exercise PR #1's actual verification path with a temporary untrained double.
     import hashlib
     import pickle
-    from test_deployment import PipelineDouble
+
+    from test_deployment import double_bundle
+
     from vent_trauma_tool import deployment
 
     password = credentials(auth)
-    metrics = {'target': 'liberation_success_48h', 'test_fixture': True}
-    bundle = {'pipeline': PipelineDouble(), 'feature_columns': ['age'],
-              'target': metrics['target'], 'metrics': metrics}
+    bundle = double_bundle()
+    metrics = bundle['metrics']
     contents = {'MODEL': pickle.dumps(bundle), 'METRICS': json.dumps(metrics).encode()}
     for key, data in contents.items():
         auth.setenv('ARTIFACT_' + key + '_URL', 'https://private.example/' + key)
@@ -418,7 +419,7 @@ def test_remote_release_with_secure_bootstrap_http(auth, http, tmp_path):
     assert http('GET', '/api/model-card')[0] == 401
     cookie, _ = login(http, password)
     assert http('GET', '/api/model-card', headers=cookie)[2]['metrics'] == metrics
-    assert http('POST', '/api/calculate', {}, cookie)[0] == 200
+    assert http('POST', '/api/calculate', {'age': 50}, cookie)[0] == 200
     assert list(tmp_path.glob('*.pkl')) == []
 
 

@@ -1,0 +1,12 @@
+# Key runtime and test versions for the Python 3.12 synthetic run.
+numpy==2.3.5
+pandas==2.2.3
+scikit-learn==1.8.0
+scipy==1.17.0
+joblib==1.5.3
+threadpoolctl==3.6.0
+pyyaml==6.0.3
+pytest==9.2.0
+streamlit==1.69.0
+playwright==1.62.0
+pyarrow==25.0.1

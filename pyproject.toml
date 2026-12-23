@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vent-trauma-tool"
-version = "0.1.0"
+version = "0.2.0"
 description = "MIMIC-IV trauma ICU ventilator liberation prediction workflow"
 requires-python = ">=3.9"
 dependencies = [
@@ -16,10 +16,13 @@ dependencies = [
 
 [project.optional-dependencies]
 app = ["streamlit>=1.32"]
-test = ["pytest>=7.0"]
+test = ["pytest>=7.0", "streamlit>=1.32", "playwright>=1.44", "pyarrow>=14"]
 
 [project.scripts]
 vent-trauma = "vent_trauma_tool.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+markers = ["browser: local Chromium integration test"]

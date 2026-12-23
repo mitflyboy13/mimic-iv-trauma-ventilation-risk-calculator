@@ -8,7 +8,7 @@
   </head>
   <body>
     <main class="app-shell">
-      <p id="demo-notice" class="form-error hidden" role="status">DEMONSTRATION ONLY — illustrative heuristic, no trained model. Use fictitious inputs only; not for clinical decisions.</p>
+      <p id="demo-notice" class="form-error hidden" role="status">DEMONSTRATION ONLY — illustrative heuristic, no trained model. Use fictitious inputs only. No clinical use.</p>
       <section id="login-view" class="auth-panel" aria-labelledby="login-title">
         <div class="brand-strip">
           <div class="wave-card" aria-hidden="true">
@@ -50,56 +50,10 @@
 
         <section class="workspace">
           <form id="calculator-form" class="input-grid">
-            <fieldset>
-              <legend>Patient</legend>
-              <label>Age <input name="age" type="number" min="18" max="110" value="55"></label>
-              <label>Sex
-                <select name="gender">
-                  <option value="M">Male</option>
-                  <option value="F">Female</option>
-                </select>
-              </label>
-              <label>ICU LOS days <input name="icu_los_days" type="number" min="0" step="0.1" value="4.0"></label>
-              <label>Vent hours <input name="invasive_vent_duration_hours" type="number" min="24" step="1" value="72"></label>
-            </fieldset>
-
-            <fieldset>
-              <legend>AIS Severity</legend>
-              <label>Head/neck AIS <input name="head_neck_ais" type="number" min="0" max="6" step="1" value="0"></label>
-              <label>Spine AIS <input name="spine_ais" type="number" min="0" max="6" step="1" value="0"></label>
-              <label>Chest AIS <input name="chest_ais" type="number" min="0" max="6" step="1" value="2"></label>
-              <label>Abdomen/pelvis AIS <input name="abdomen_pelvis_ais" type="number" min="0" max="6" step="1" value="0"></label>
-              <label>Extremity AIS <input name="extremity_ais" type="number" min="0" max="6" step="1" value="0"></label>
-              <label>External/burn AIS <input name="external_burn_ais" type="number" min="0" max="6" step="1" value="0"></label>
-            </fieldset>
-
-            <fieldset>
-              <legend>Neurologic & Severity</legend>
-              <label>GCS min 24h <input name="gcs_min_24h" type="number" min="3" max="15" value="11"></label>
-              <label>SOFA before liberation <input name="sofa_before_liberation" type="number" min="0" max="24" value="6"></label>
-              <label>OASIS <input name="oasis" type="number" min="0" max="80" value="32"></label>
-              <label>Charlson index <input name="charlson_comorbidity_index" type="number" min="0" max="20" value="2"></label>
-            </fieldset>
-
-            <fieldset>
-              <legend>Oxygenation & Ventilator</legend>
-              <label>PaO2/FiO2 last 6h <input name="pao2fio2_last_6h" type="number" min="40" max="700" value="230"></label>
-              <label>FiO2 % last 6h <input name="fio2_last_6h" type="number" min="21" max="100" value="40"></label>
-              <label>PEEP last 6h <input name="peep_last_6h" type="number" min="0" max="24" value="5"></label>
-              <label>RSBI proxy <input name="rsbi_proxy_last_6h" type="number" min="0" max="250" value="75"></label>
-            </fieldset>
-
-            <fieldset>
-              <legend>Clinical Context</legend>
-              <label><input name="vasopressor_any_24h" type="checkbox"> Vasopressor in 24h</label>
-              <label><input name="suspected_infection_flag" type="checkbox"> Suspected infection</label>
-              <label><input name="sedative_proxy_any_24h" type="checkbox"> Sedative exposure</label>
-              <label><input name="sbt_mode_proxy" type="checkbox" checked> SBT/PSV/CPAP mode proxy</label>
-              <label><input name="low_support_proxy" type="checkbox" checked> Low support proxy</label>
-            </fieldset>
-
+            <p id="input-note" class="muted"></p>
+            <div id="predictors"></div>
             <div class="action-row">
-              <button type="submit">Calculate risk</button>
+              <button type="submit" disabled>Calculate risk</button>
               <button id="reset-button" class="secondary-button" type="reset">Reset</button>
             </div>
           </form>
@@ -120,28 +74,10 @@
             </div>
             <dl id="risk-details" class="detail-list">
               <div><dt>Risk class</dt><dd>--</dd></div>
-              <div><dt>Reintubation/reinstitution window</dt><dd>48 hours</dd></div>
+              <div><dt>Outcome window</dt><dd>48 hours</dd></div>
               <div><dt>Decision time</dt><dd>Immediately before liberation/extubation</dd></div>
             </dl>
-            <section class="source-panel" aria-labelledby="source-title">
-              <h3 id="source-title">Data Source</h3>
-              <table>
-                <tbody>
-                  <tr>
-                    <th scope="row">ICU ventilatory data</th>
-                    <td><a href="https://physionet.org/content/temporal-respiratory-support/1.1.0/" target="_blank" rel="noopener noreferrer">Temporal Respiratory Support v1.1.0</a></td>
-                  </tr>
-                  <tr>
-                    <th scope="row">Parent dataset</th>
-                    <td>MIMIC-IV v2.2</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">Ventilation granularity</th>
-                    <td>90-day hourly ICU respiratory-support time series</td>
-                  </tr>
-                </tbody>
-              </table>
-            </section>
+            <p class="muted" id="contract"></p>
             <p id="calculator-error" class="form-error" role="alert"></p>
             <p class="disclaimer">Research-use prototype only. Do not use for bedside decisions without local validation, calibration review, and institutional approval.</p>
           </aside>

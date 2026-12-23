@@ -579,3 +579,19 @@ dd {
     grid-template-columns: 1fr;
   }
 }
+
+#input-note, #predictors, .action-row {
+  grid-column: 1 / -1;
+}
+#predictors {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(235px, 100%), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+#predictors fieldset, #predictors input, #predictors select {
+  min-width: 0;
+}
+#predictors label {
+  overflow-wrap: anywhere;
+}

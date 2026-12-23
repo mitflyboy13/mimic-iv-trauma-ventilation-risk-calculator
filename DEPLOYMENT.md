@@ -230,20 +230,13 @@ requests do not download or unpickle files.
 
 ### Accepted release and startup behavior
 
-The pickle must contain the existing training bundle: `pipeline`, nonempty
-unique `feature_columns` supported by `FEATURE_DEFAULTS`,
-`target="liberation_success_48h"`, and `metrics`. The pipeline must expose
-`classes_` in order `[0, 1]` and `predict_proba`. `metrics.json` must be a nonempty
-JSON object equal to the bundle's `metrics`, with the same target. This prevents
-pairing a model with a different evaluation report. Optional SHAP must be a
-nonempty JSON object. Numeric JSON NaN/Infinity values are rejected (the training
-exporter's string threshold sentinels remain accepted).
-
-All remote hashes and JSON files are checked before unpickling. Startup checks
-feature compatibility, outcome orientation, serialization warnings, and finite,
-normalized two-class output using the UI defaults. This compatibility probe is
-not training, performance evaluation, or evidence of clinical validity. No
-performance numbers are generated or substituted.
+Use the versioned release described in COMPATIBILITY.md. Both files must carry
+the same schema, endpoint, ordered subset, dropped fields, runtime, target and
+preprocessing contract. Legacy artifacts require a new reviewed training run.
+The loader checks the fitted selectors and imputers, exact class order [0, 1],
+the entire metrics object and a two-class probability probe with missing inputs.
+Only a trusted producer may supply pickle bytes. A schema fingerprint cannot
+authenticate a model. Optional SHAP metadata must agree when supplied.
 
 - `MODEL_READY`: the entire release passed integrity and compatibility checks.
 - `MODEL_UNAVAILABLE`: missing/configuration/download/hash/validation failure;
@@ -286,44 +279,9 @@ compatibility checks; it does not use remote checksums. It is selected only when
 all `ARTIFACT_*_URL` / `ARTIFACT_*_SHA256` variables are absent. `ARTIFACT_DIR`
 defaults to the repository's ignored `artifacts/` directory for local development.
 
-### Smoke tests (no training)
+### Local verification
 
-With project dependencies installed:
-
-```bash
-python -m pytest tests/test_auth.py tests/test_deployment.py -q
-python -m compileall -q web_server.py src tests
-git diff --check
-```
-
-These tests use an untrained protocol double in temporary storage and mocked
-network responses. They exercise private delivery, integrity failures, format validation, account
-initialization/migration, missing and weak secrets, secure settings, isolated
-demo mode, cookie/session/CSRF behavior, model-card authorization, fail-closed
-startup, readiness, and authenticated HTTP calculations.
-They do not fit a model or produce evaluation metrics. The older
-`tests/test_modeling.py` trains synthetic data and is intentionally not part of
-this deployment smoke command. Real artifact compatibility and live Render
-readiness cannot be confirmed until an approved trained release is supplied.
-
-
-### Verification scope for the authentication update
-
-The authentication changes are based on PR #1's private artifact-delivery commit
-`17ffb47d6018c194764bbf91b0888a0c69c5a564`; its HTTPS delivery and SHA-256
-verification mechanism is unchanged. The combined tests include a real local HTTP
-login/model-card/calculation flow through that loader, using only an untrained
-protocol double and mocked private transport.
-
-The GitHub workflow runs the authentication/deployment suites, Python compilation,
-JavaScript syntax checks, and Bandit for `web_server.py`. A full source Bandit scan
-continues to identify the existing pickle import/deserialization paths in
-`deployment.py` and `modeling.py`. These are reviewed trust boundaries, not a claim
-that pickle is safe for untrusted inputs. Only trusted, approved artifacts may be
-used. There are no suppressions of these model-loader findings.
-
-A dependency audit covers installed public packages; the local project is assessed
-through source review and tests. These checks do not verify live Render exposure,
-TLS/proxy setup, a Docker image, real trained-model compatibility, or clinical
-performance. No restricted data or trained release is needed or published by the
-workflow.
+See COMPATIBILITY.md for the synthetic test suite. The delivery tests use
+mocked HTTPS transport, a temporary account database, a fitted transformer
+on synthetic inputs and an estimator double. The integration tests also train
+a small synthetic model. They never use a private release or live service.

@@ -19,7 +19,7 @@ def build_parser() -> argparse.ArgumentParser:
     train = subparsers.add_parser("train", help="Train a model from a cohort feature CSV/parquet.")
     train.add_argument("--input", required=True, help="Input feature table as CSV or parquet.")
     train.add_argument("--model-out", required=True, help="Path to write the pickle model bundle.")
-    train.add_argument("--metrics-out", help="Optional path to write JSON metrics.")
+    train.add_argument("--metrics-out", help="Use metrics.json beside the model (also written when omitted).")
     train.add_argument("--target", default=TARGET_COLUMN, help="Binary target column.")
     train.add_argument("--test-size", type=float, default=0.25, help="Held-out test fraction.")
     train.add_argument("--random-state", type=int, default=2026, help="Random seed.")
@@ -46,8 +46,8 @@ def main() -> None:
             random_state=args.random_state,
         )
         print(f"Wrote model: {result.model_path}")
-        if args.metrics_out:
-            print(f"Wrote metrics: {Path(args.metrics_out)}")
+        print("Wrote metrics:", result.model_path.with_name("metrics.json"))
+        print("Wrote calibration:", result.model_path.with_name("holdout_calibration.csv"))
         print(f"Features: {len(result.feature_columns)}")
         test_metrics = result.metrics.get("test", {})
         if "roc_auc" in test_metrics:

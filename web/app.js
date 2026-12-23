@@ -113,68 +113,68 @@ function showLogin() {
   currentUser.textContent = "";
 }
 
+const submit = calculatorForm.querySelector('[type="submit"]');
+const controls = document.querySelector("#predictors");
+let revision = 0;
+
+function clearResult() {
+  revision++;
+  riskPercent.textContent = "--";
+  riskLabel.textContent = "Awaiting calculation";
+  riskDetails.replaceChildren();
+  modelSource.textContent = "";
+  meterRing.style.background = "";
+  calculatorError.textContent = "";
+}
+calculatorForm.addEventListener("input", clearResult);
+calculatorForm.addEventListener("reset", clearResult);
+
+function renderInputs(card) {
+  clearResult();
+  controls.replaceChildren();
+  state.schema = card.schema_sha256;
+  submit.disabled = !card.predictors?.length;
+  document.querySelector("#contract").textContent = card.schema_sha256
+    ? [card.feature_schema_version, card.endpoint_version, card.feature_count + " fitted predictors"].join(" · ") : "";
+  document.querySelector("#input-note").textContent = card.demo_mode
+    ? "Fictitious demonstration. Blank fields use illustrative demo values."
+    : "Use observations available before the landmark. Leave unknown values blank for training-based imputation. Use arterial specimens for blood gases and lactate.";
+  const groups = new Map();
+  for (const {name, kind, unit, window: period} of card.predictors || []) {
+    const section = {last_6h: "Last 6 hours", prior_24h: "Last 24 hours", baseline: "At the landmark"}[period];
+    if (!groups.has(section)) {
+      const box = document.createElement("fieldset");
+      const legend = document.createElement("legend");
+      legend.textContent = section;
+      box.append(legend);
+      controls.append(box);
+      groups.set(section, box);
+    }
+    const label = document.createElement("label");
+    label.textContent = name.replaceAll("_", " ") + (unit ? " (" + unit + ")" : "");
+    const input = document.createElement(kind === "binary" ? "select" : "input");
+    input.name = name;
+    if (kind === "binary") {
+      input.add(new Option("Unknown", ""));
+      input.add(new Option("No", "0"));
+      input.add(new Option("Yes", "1"));
+    } else if (kind === "continuous") {
+      input.type = "number";
+      input.step = "any";
+    } else {
+      input.placeholder = "Exact source category";
+    }
+    label.append(input);
+    groups.get(section).append(label);
+  }
+}
+
 function readForm() {
-  const formData = new FormData(calculatorForm);
-  const numeric = [
-    "age",
-    "icu_los_days",
-    "invasive_vent_duration_hours",
-    "head_neck_ais",
-    "spine_ais",
-    "chest_ais",
-    "abdomen_pelvis_ais",
-    "extremity_ais",
-    "external_burn_ais",
-    "gcs_min_24h",
-    "sofa_before_liberation",
-    "oasis",
-    "charlson_comorbidity_index",
-    "pao2fio2_last_6h",
-    "fio2_last_6h",
-    "peep_last_6h",
-    "rsbi_proxy_last_6h",
-  ];
-  const checkbox = [
-    "vasopressor_any_24h",
-    "suspected_infection_flag",
-    "sedative_proxy_any_24h",
-    "sbt_mode_proxy",
-    "low_support_proxy",
-  ];
-  const payload = {
-    gender: formData.get("gender"),
-    race: "UNKNOWN",
-    admission_type: "EW EMER.",
-  };
-
-  for (const name of numeric) {
-    payload[name] = Number(formData.get(name));
+  const payload = {};
+  for (const [key, value] of new FormData(calculatorForm)) {
+    // Preserve decimal strings and 0. Only the shared server parser converts values.
+    payload[key] = value.trim() || null;
   }
-  for (const name of checkbox) {
-    payload[name] = formData.has(name) ? 1 : 0;
-  }
-
-  const aisValues = [
-    payload.head_neck_ais,
-    payload.spine_ais,
-    payload.chest_ais,
-    payload.abdomen_pelvis_ais,
-    payload.extremity_ais,
-    payload.external_burn_ais,
-  ];
-  const sortedAis = [...aisValues].sort((a, b) => b - a);
-  payload.max_ais = sortedAis[0] || 0;
-  payload.iss_proxy = sortedAis.slice(0, 3).reduce((total, value) => total + value * value, 0);
-  payload.injury_body_region_count = aisValues.filter((value) => value > 0).length;
-  payload.severe_ais_region_count = aisValues.filter((value) => value >= 3).length;
-  payload.polytrauma_proxy = payload.injury_body_region_count >= 2 ? 1 : 0;
-  payload.tbi_flag = payload.head_neck_ais > 0 ? 1 : 0;
-  payload.spine_flag = payload.spine_ais > 0 ? 1 : 0;
-  payload.thoracic_trauma_flag = payload.chest_ais > 0 ? 1 : 0;
-  payload.abdominal_pelvic_trauma_flag = payload.abdomen_pelvis_ais > 0 ? 1 : 0;
-  payload.extremity_trauma_flag = payload.extremity_ais > 0 ? 1 : 0;
-  payload.burn_flag = payload.external_burn_ais > 0 ? 1 : 0;
-
   return payload;
 }
 
@@ -193,8 +193,8 @@ function renderResult(result) {
   meterRing.style.background = `conic-gradient(${result.color} ${percent * 3.6}deg, #e1e9e6 0deg)`;
   riskDetails.innerHTML = `
     <div><dt>Risk class</dt><dd>${riskClass(probability)}</dd></div>
-    <div><dt>Predicted reinstitution risk</dt><dd>${Math.round((1 - probability) * 100)}%</dd></div>
-    <div><dt>Reintubation/reinstitution window</dt><dd>48 hours</dd></div>
+    <div><dt>Predicted composite failure</dt><dd>${Math.round((1 - probability) * 100)}%</dd></div>
+    <div><dt>Outcome window</dt><dd>48 hours</dd></div>
     <div><dt>Decision time</dt><dd>Before liberation</dd></div>
   `;
 }
@@ -285,6 +285,7 @@ function renderShap(modelCard) {
 }
 
 function renderModelCard(modelCard) {
+  renderInputs(modelCard);
   const metrics = metricSource(modelCard);
   if (modelCard.deployed_trained_model) {
     modelTrainingStatus.textContent = "Trained model deployed";
@@ -308,7 +309,7 @@ function renderModelCard(modelCard) {
 async function loadModelCard() {
   try {
     const modelCard = await api("/api/model-card");
-    renderModelCard(modelCard);
+    if (!calculatorView.classList.contains("hidden")) renderModelCard(modelCard);
   } catch (error) {
     modelTrainingStatus.textContent = "Unavailable";
     modelType.textContent = "Unable to load model evidence";
@@ -350,11 +351,13 @@ calculatorForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   calculatorError.textContent = "";
   try {
+    const current = revision;
     const result = await api("/api/calculate", {
+      headers: state.schema ? {"X-Predictor-Schema": state.schema} : {},
       method: "POST",
       body: JSON.stringify(readForm()),
     });
-    renderResult(result);
+    if (current === revision) renderResult(result);
   } catch (error) {
     calculatorError.textContent = error.message;
   }

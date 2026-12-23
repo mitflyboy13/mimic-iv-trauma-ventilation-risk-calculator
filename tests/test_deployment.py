@@ -1,22 +1,37 @@
 """Delivery smoke tests: no fitting, patient data, or performance estimates."""
 import hashlib
 import json
-from pathlib import Path
 import pickle
 import sys
 import tempfile
 import threading
 import unittest
 from http.client import HTTPConnection
+from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
-from vent_trauma_tool import deployment as d
+import pandas as pd
+from sklearn.pipeline import Pipeline
+
 import web_server as web
+from vent_trauma_tool import deployment as d
+from vent_trauma_tool.inference import runtime
+from vent_trauma_tool.modeling import build_pipeline
+from vent_trauma_tool.schema import manifest
 
 
-class PipelineDouble:
+def double_bundle():
+    x = pd.DataFrame({"age": [45., 65.]})
+    # Fit a transformer on two constants. No estimator fit or performance metrics.
+    steps = build_pipeline(x, ["age"]).steps
+    steps[0][1].fit(x)
+    spec = dict(manifest(["age"]), runtime=runtime())
+    return dict(spec, pipeline=PipelineDouble(steps), metrics=dict(spec, test_fixture=True))
+
+
+class PipelineDouble(Pipeline):
     """Untrained protocol double, never a deployable clinical estimator."""
     classes_ = [0, 1]
 
@@ -29,9 +44,8 @@ class DeliveryTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name)
-        self.metrics = {'target': 'liberation_success_48h', 'test_fixture': True}
-        self.bundle = {'pipeline': PipelineDouble(), 'feature_columns': ['age'],
-                       'target': self.metrics['target'], 'metrics': self.metrics}
+        self.bundle = double_bundle()
+        self.metrics = self.bundle["metrics"]
         self.files = {'MODEL': pickle.dumps(self.bundle), 'METRICS': json.dumps(self.metrics).encode()}
         self.env = {}
         for key, data in self.files.items():
@@ -40,11 +54,11 @@ class DeliveryTests(unittest.TestCase):
 
     def load(self):
         with patch.object(d, 'download', side_effect=lambda url, limit: self.files[url.split('/')[-1].split('?')[0]]):
-            return d.load_artifacts(web.FEATURE_DEFAULTS, self.path, self.env)
+            return d.load_artifacts(self.path, self.env)
 
     def test_remote_release_and_optional_shap(self):
         bundle, metrics, shap = self.load()
-        self.assertEqual(d.probability(bundle, web.FEATURE_DEFAULTS), 0.5)
+        self.assertEqual(d.probability(bundle, {'age': 50}), 0.5)
         self.assertEqual(metrics, self.metrics)
         self.assertIsNone(shap)
         self.assertEqual(list(self.path.iterdir()), [])
@@ -67,12 +81,12 @@ class DeliveryTests(unittest.TestCase):
 
     def test_missing_local_release(self):
         with self.assertRaisesRegex(d.ArtifactError, 'missing'):
-            d.load_artifacts(web.FEATURE_DEFAULTS, self.path, {})
+            d.load_artifacts(self.path, {})
 
     def test_local_mount(self):
         for key, data in self.files.items():
             (self.path / d.FILES[key][0]).write_bytes(data)
-        self.assertIsNotNone(d.load_artifacts(web.FEATURE_DEFAULTS, self.path, {})[0])
+        self.assertIsNotNone(d.load_artifacts(self.path, {})[0])
 
     def test_invalid_json(self):
         for value in (b'[]', b'{}', b'{bad', b'{"x":NaN}'):
@@ -126,7 +140,7 @@ class DeliveryTests(unittest.TestCase):
                 self.assertFalse(web.initialize_model())
                 self.assertIsNone(web.load_model_bundle())
                 with self.assertRaises(web.ModelUnavailableError):
-                    web.calculate_probability({})
+                    web.calculate_probability({'age': 50})
             self.assertIn('MODEL_UNAVAILABLE', logs.output[0])
 
     def test_bad_classes_and_probability(self):
@@ -140,7 +154,7 @@ class DeliveryTests(unittest.TestCase):
                     self.load()
                 with patch.object(web, '_MODEL', self.bundle), self.assertLogs(level='ERROR'):
                     with self.assertRaises(web.ModelUnavailableError):
-                        web.calculate_probability({})
+                        web.calculate_probability({'age': 50})
 
     def test_startup_success(self):
         with patch.object(web, 'load_artifacts', return_value=(self.bundle, self.metrics, None)):
@@ -174,7 +188,7 @@ class DeliveryTests(unittest.TestCase):
                 self.assertEqual(request('POST', '/api/calculate', {}, auth)[0], 503)
                 with patch.object(web, '_MODEL', self.bundle), patch.object(web, '_METRICS', self.metrics):
                     self.assertEqual(request('GET', '/api/ready')[0], 200)
-                    self.assertEqual(request('POST', '/api/calculate', {}, auth)[0], 200)
+                    self.assertEqual(request('POST', '/api/calculate', {'age': 50}, auth)[0], 200)
                     self.assertEqual(request('GET', '/api/model-card', headers=auth)[2]['metrics'], self.metrics)
             finally:
                 conn.close()

@@ -1,68 +1,66 @@
-"""Streamlit UI for single-patient prediction."""
+"""Single-row interface for a trusted local operator. Never accept a user-selected pickle."""
 
-from __future__ import annotations
-
-from pathlib import Path
+import os
 import sys
+from pathlib import Path
 
-import numpy as np
-import pandas as pd
 import streamlit as st
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
 
-from vent_trauma_tool.modeling import load_model  # noqa: E402
+from vent_trauma_tool.deployment import ArtifactError, load_artifacts
+from vent_trauma_tool.inference import probability
+from vent_trauma_tool.schema import InputError, fields
 
 
-st.set_page_config(page_title="Trauma Ventilator Liberation", layout="wide")
-st.title("ICU Trauma Ventilator Liberation Prediction")
+def main():
+    st.set_page_config(page_title="Trauma Ventilator Liberation", layout="wide")
+    st.title("48-hour ventilator liberation success")
+    st.caption(
+        "Research only. Leave unknowns blank for fitted imputation. Use exact source categories and pre-landmark observations."
+    )
+    if os.environ.get("MIMIC_AUTH_MODE", "restricted") != "restricted":
+        st.error("This interface requires restricted mode.")
+        return
+    try:
+        bundle, metrics, _ = load_artifacts(Path(os.environ.get("ARTIFACT_DIR", ROOT / "artifacts")))
+    except ArtifactError:
+        st.error("No compatible approved release. Verify model, metrics and runtime.")
+        return
+    st.caption(
+        f"{bundle['feature_schema_version']} · {bundle['endpoint_version']} · {len(bundle['feature_columns'])} predictors"
+    )
+    auc = metrics.get("test", {}).get("roc_auc")
+    if auc is not None:
+        st.sidebar.metric("Held-out ROC AUC", f"{auc:.3f}")
+    values = {}
+    with st.form("predict-" + bundle["schema_sha256"]):
+        grid = st.columns(3)
+        for i, field in enumerate(fields(bundle["feature_columns"])):
+            name, unit = field["name"], field["unit"]
+            with grid[i % 3]:
+                if field["kind"] == "binary":
+                    values[name] = st.selectbox(
+                        name, ["", "0", "1"], key=name, format_func=lambda v: v or "Unknown"
+                    )
+                else:
+                    label = f"{name} ({unit})" if unit else name
+                    values[name] = st.text_input(label, key=name)
+        submitted = st.form_submit_button("Predict")
+    if submitted:
+        try:
+            p = probability(bundle, values)
+        except InputError as exc:
+            st.error(str(exc))
+            return
+        except Exception:
+            st.error("Prediction unavailable. Check model compatibility.")
+            return
+        st.metric("48-hour liberation success probability", f"{p:.1%}")
+        st.progress(p)
 
-default_model = ROOT / "artifacts" / "trauma_vent_model.pkl"
-model_path = st.sidebar.text_input("Model path", value=str(default_model))
 
-if not Path(model_path).exists():
-    st.info("Train a model first, then enter its path in the sidebar.")
-    st.stop()
-
-bundle = load_model(model_path)
-feature_columns = bundle["feature_columns"]
-pipeline = bundle["pipeline"]
-metrics = bundle.get("metrics", {})
-
-with st.sidebar:
-    st.metric("Features", len(feature_columns))
-    test_auc = metrics.get("test", {}).get("roc_auc")
-    if test_auc is not None:
-        st.metric("Held-out ROC AUC", f"{test_auc:.3f}")
-
-st.caption("Research-use prototype. Predictions require local validation before any clinical use.")
-
-values: dict[str, object] = {}
-cols = st.columns(3)
-
-categorical_defaults = {
-    "gender": ["M", "F"],
-    "race": ["UNKNOWN", "WHITE", "BLACK/AFRICAN AMERICAN", "HISPANIC/LATINO", "ASIAN", "OTHER"],
-    "admission_type": ["EW EMER.", "URGENT", "OBSERVATION ADMIT", "SURGICAL SAME DAY ADMISSION", "ELECTIVE"],
-}
-
-binary_hint = ("flag", "proxy", "_any_", "success")
-
-for idx, feature in enumerate(feature_columns):
-    col = cols[idx % len(cols)]
-    with col:
-        if feature in categorical_defaults:
-            values[feature] = st.selectbox(feature, categorical_defaults[feature])
-        elif feature.endswith(binary_hint) or any(token in feature for token in ["_flag", "_proxy", "_any_"]):
-            values[feature] = int(st.checkbox(feature, value=False))
-        else:
-            values[feature] = st.number_input(feature, value=0.0, format="%.4f")
-
-if st.button("Predict", type="primary"):
-    row = pd.DataFrame([values], columns=feature_columns).replace({np.nan: None})
-    probability = float(pipeline.predict_proba(row[feature_columns])[:, 1][0])
-    st.metric("48-hour liberation success probability", f"{probability:.1%}")
-    st.progress(max(0.0, min(1.0, probability)))
+if __name__ == "__main__":
+    main()
